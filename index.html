@@ -2052,7 +2052,7 @@
               <div class="qm-field">
                 <span class="qm-label" id="ai-key-label">API Key（預設僅暫存於本分頁記憶體）</span>
                 <div class="ai-key-row">
-                  <input id="ai-apikey-input" type="password" autocomplete="off" spellcheck="false" class="qm-input" style="flex:1 1 200px;" placeholder="貼上您的 API Key（本機 Ollama 可留空）" oninput="onAiSettingsInput()" />
+                  <input id="ai-apikey-input" name="qm_api_secret_token" type="password" autocomplete="new-password" data-lpignore="true" data-1p-ignore="true" spellcheck="false" class="qm-input" style="flex:1 1 200px;" placeholder="貼上您的 API Key（Gemini 為 AIza/AQ 開頭；本機 Ollama 可留空）" oninput="onAiSettingsInput()" />
                   <button id="btn-toggle-key-vis" type="button" class="qm-btn qm-btn-sm" onclick="toggleApiKeyVisibility()">👁 顯示</button>
                   <button type="button" class="qm-btn qm-btn-sm tone-bad" onclick="clearSavedApiKey()">🗑 清除</button>
                 </div>
@@ -4225,7 +4225,7 @@
           { id: "gemini-2.5-flash",        label: "gemini-2.5-flash（預設・快且準）" },
           { id: "gemini-flash-lite-latest", label: "gemini-flash-lite-latest（極速輕量）" },
           { id: "gemini-2.5-pro",          label: "gemini-2.5-pro（深度推理）" },
-          { id: "gemini-2.0-flash",        label: "gemini-2.0-flash（輕量穩定）" }
+          { id: "gemini-flash-latest",     label: "gemini-flash-latest（最新 Flash）" }
         ],
         defaultModel: "gemini-2.5-flash",
         needsKey: true,
@@ -5312,17 +5312,75 @@
       if (noteEl) noteEl.textContent = prov.note;
     }
 
-    function setDetectStatus(msg, tone) {
+    function sanitizeApiKey(raw) {
+      var s = String(raw || "").replace(/[\u200B-\u200D\uFEFF]/g, "").trim();
+      s = s.replace(/^["'`]+|["'`]+$/g, "").trim();
+      s = s.replace(/^(?:Bearer\s+|(?:GEMINI|GOOGLE|OPENAI|ANTHROPIC|DEEPSEEK|OPENROUTER)?_?API_?KEY\s*=\s*|key\s*=\s*)/i, "").trim();
+      s = s.replace(/^["'`]+|["'`]+$/g, "").replace(/\s+/g, "");
+      return s;
+    }
+
+    function switchProviderAndDetect(provId, compatKind) {
+      if (compatKind) {
+        applyCompatPreset(compatKind);
+      } else {
+        var pSel = document.getElementById("ai-provider-select");
+        if (pSel) pSel.value = provId;
+        onAiProviderChange();
+      }
+      detectAvailableModels();
+    }
+
+    function buildApiKeyDiagnosticHtml(provId, apiKey, status, errMsg) {
+      var k = String(apiKey || "");
+      // 偵測金鑰前綴是否與所選供應商不符
+      if (provId === "gemini") {
+        if (/^sk-ant-/i.test(k)) {
+          return '<div style="margin-top:4px;">💡 偵測到您輸入的是 <b>Anthropic Claude</b> 格式金鑰（<code>sk-ant-</code> 開頭），與目前所選 Google Gemini 不符。' +
+            ' <button type="button" class="qm-btn qm-btn-xs tone-jade" onclick="switchProviderAndDetect(\'claude\')">切換至 Claude 並重試</button></div>';
+        }
+        if (/^sk-or-/i.test(k)) {
+          return '<div style="margin-top:4px;">💡 偵測到您輸入的是 <b>OpenRouter</b> 格式金鑰（<code>sk-or-</code> 開頭），與目前所選 Google Gemini 不符。' +
+            ' <button type="button" class="qm-btn qm-btn-xs tone-jade" onclick="switchProviderAndDetect(\'openai_compat\',\'openrouter\')">切換至 OpenRouter 並重試</button></div>';
+        }
+        if (/^sk-/i.test(k)) {
+          return '<div style="margin-top:4px;">💡 偵測到您輸入的是 <b>OpenAI / DeepSeek</b> 格式金鑰（<code>sk-</code> 開頭），與目前所選 Google Gemini 不符。' +
+            ' <button type="button" class="qm-btn qm-btn-xs tone-jade" onclick="switchProviderAndDetect(\'openai\')">切換至 OpenAI</button>' +
+            ' <button type="button" class="qm-btn qm-btn-xs" onclick="switchProviderAndDetect(\'openai_compat\',\'deepseek\')">切換至 DeepSeek</button></div>';
+        }
+      } else if ((provId === "openai" || provId === "claude") && (/^AIza/i.test(k) || /^AQ\./.test(k))) {
+        return '<div style="margin-top:4px;">💡 偵測到您輸入的是 <b>Google Gemini</b> 格式金鑰（<code>' + escapeHtml(k.slice(0, 4)) + '…</code> 開頭）。' +
+          ' <button type="button" class="qm-btn qm-btn-xs tone-jade" onclick="switchProviderAndDetect(\'gemini\')">切換至 Google Gemini 並重試</button></div>';
+      }
+
+      if (provId === "gemini" && (status === 400 || status === 401 || status === 403 || /API key not valid|API_KEY_INVALID|ACCESS_TOKEN_TYPE_UNSUPPORTED/i.test(errMsg || ""))) {
+        var aqTip = /^AQ\./.test(k)
+          ? '<li><b>新版 <code>AQ.</code> 開頭金鑰：</b>請至 Google Cloud Console → 憑證 → 編輯該金鑰 →「API 限制」中確認勾選 <b>Generative Language API</b>（而非僅勾 Gemini API），或於 Google AI Studio 重新建立新專案的金鑰。</li>'
+          : '<li>確認金鑰是從 <b>Google AI Studio（aistudio.google.com/apikey）</b> 建立，且所屬專案已啟用 <b>Generative Language API</b>、金鑰未被刪除或設定 HTTP Referrer 網域限制。</li>';
+        return '<div style="margin-top:5px;font-weight:500;color:var(--qm-ink-sub);">' +
+          '<b>排查建議：</b>' +
+          '<ul style="margin:3px 0 0;padding-left:18px;line-height:1.55;">' +
+            '<li>點擊 API Key 旁的 <b>「👁 顯示」</b> 核對完整內容，確認未被瀏覽器自動填入網站密碼、缺漏字元或夾帶多餘符號。</li>' +
+            aqTip +
+            '<li>若您的金鑰來自其他平台（如 OpenAI／DeepSeek／OpenRouter／Claude），請先切換上方的「AI 供應商」。</li>' +
+          '</ul>' +
+        '</div>';
+      }
+      return "";
+    }
+
+    function setDetectStatus(msg, tone, isHtml) {
       var el = document.getElementById("ai-detect-status");
       if (!el) return;
       if (!msg) {
         el.classList.add("hidden");
-        el.textContent = "";
+        el.innerHTML = "";
         el.className = "ai-detect-status hidden";
         return;
       }
       el.className = "ai-detect-status" + (tone === "err" ? " is-err" : (tone === "ok" ? " is-ok" : ""));
-      el.textContent = msg;
+      if (isHtml) el.innerHTML = msg;
+      else el.textContent = msg;
     }
 
     function renderDetectedModelsList() {
@@ -5432,7 +5490,7 @@
 
       var provId = aiState.provider;
       var prov = AI_PROVIDERS[provId] || AI_PROVIDERS.gemini;
-      var apiKey = (aiState.apiKey || "").trim();
+      var apiKey = sanitizeApiKey(aiState.apiKey);
       var baseUrl = (aiState.baseUrl || "").trim();
 
       if (prov.needsKey && !apiKey) {
@@ -5448,6 +5506,13 @@
         return;
       }
 
+      // 若金鑰格式明顯屬於其他供應商，先直接提示並提供一鍵切換
+      var preMismatch = buildApiKeyDiagnosticHtml(provId, apiKey, 0, "");
+      if (preMismatch && (/^sk-/i.test(apiKey) && provId === "gemini" || (/^AIza|^AQ\./i.test(apiKey) && (provId === "openai" || provId === "claude")))) {
+        setDetectStatus("<span>供應商與金鑰格式不符，已暫停送出：</span>" + preMismatch, "err", true);
+        return;
+      }
+
       var btn = document.getElementById("btn-detect-models");
       aiState.isDetectingModels = true;
       if (btn) { btn.disabled = true; btn.textContent = "⏳ 偵測中…"; }
@@ -5455,7 +5520,8 @@
 
       var url = "", headers = {};
       if (provId === "gemini") {
-        url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey) + "&pageSize=100";
+        url = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100";
+        headers["x-goog-api-key"] = apiKey;
       } else if (provId === "openai") {
         url = "https://api.openai.com/v1/models";
         headers["Authorization"] = "Bearer " + apiKey;
@@ -5546,13 +5612,15 @@
         aiState.isDetectingModels = false;
         if (btn) { btn.disabled = false; btn.textContent = "🔍 偵測可用模型"; }
         var em = (err && err.message) ? err.message : String(err || "未知錯誤");
+        var status = (err && err.httpStatus) ? err.httpStatus : 0;
         var corsTip = /Failed to fetch|NetworkError|Load failed|CORS/i.test(em)
-          ? "（請確認網路連線，或該端點是否開放瀏覽器 CORS；仍可手動填寫模型名稱）"
+          ? '<div style="margin-top:4px;font-weight:500;color:var(--qm-ink-sub);">請確認網路連線，或該端點是否開放瀏覽器 CORS；您仍可直接手動填寫模型名稱。</div>'
           : "";
-        setDetectStatus("偵測失敗：" + em + corsTip, "err");
+        var diagHtml = buildApiKeyDiagnosticHtml(provId, apiKey, status, em);
+        setDetectStatus("<div>偵測失敗：" + escapeHtml(em) + "</div>" + corsTip + diagHtml, "err", true);
       }
 
-      fetch(url, { method: "GET", headers: headers }).then(function(resp) {
+      function handleResponse(resp) {
         return resp.text().then(function(raw) {
           var data = null;
           try { data = JSON.parse(raw); } catch (e) {}
@@ -5561,17 +5629,31 @@
             if (provId === "openai_compat" && /localhost|127\.0\.0\.1|11434/.test(baseUrl) && resp.status === 404) {
               var ollamaRoot = baseUrl.replace(/\/v1(\/.*)?$/i, "").replace(/\/+$/, "");
               return fetch(ollamaRoot + "/api/tags", { method: "GET" }).then(function(r2) {
-                if (!r2.ok) throw new Error("HTTP " + resp.status);
+                if (!r2.ok) {
+                  var e2 = new Error("HTTP " + resp.status);
+                  e2.httpStatus = resp.status;
+                  throw e2;
+                }
                 return r2.json().then(function(d2) { finishOk(parseModelsPayload(d2)); });
               });
             }
             var errMsg = (data && data.error && (data.error.message || data.error.type)) || (data && data.message) || raw.slice(0, 180) || ("HTTP " + resp.status);
-            if (resp.status === 401 || resp.status === 403) errMsg += "（API Key 無效或權限不足）";
-            throw new Error("HTTP " + resp.status + "：" + errMsg);
+            var e = new Error("HTTP " + resp.status + "：" + errMsg);
+            e.httpStatus = resp.status;
+            throw e;
           }
           finishOk(parseModelsPayload(data));
         });
-      }).catch(finishErr);
+      }
+
+      fetch(url, { method: "GET", headers: headers }).then(handleResponse).catch(function(err) {
+        // Gemini 若因瀏覽器環境阻擋自訂標頭 CORS preflight，改以無自訂標頭的 ?key= 重試一次
+        if (provId === "gemini" && err && !err.httpStatus && /Failed to fetch|NetworkError|Load failed|CORS/i.test(err.message || "")) {
+          var fallbackUrl = "https://generativelanguage.googleapis.com/v1beta/models?key=" + encodeURIComponent(apiKey) + "&pageSize=100";
+          return fetch(fallbackUrl, { method: "GET" }).then(handleResponse).catch(finishErr);
+        }
+        finishErr(err);
+      });
     }
 
     function onAiProviderChange() {
@@ -5640,7 +5722,11 @@
       var kInp = document.getElementById("ai-apikey-input");
       if (mInp) aiState.model = mInp.value.trim();
       if (bInp) aiState.baseUrl = bInp.value.trim();
-      if (kInp) aiState.apiKey = kInp.value.trim();
+      if (kInp) {
+        var cleaned = sanitizeApiKey(kInp.value);
+        aiState.apiKey = cleaned;
+        if (cleaned !== kInp.value) kInp.value = cleaned;
+      }
       populateAiModelPresets();
       renderDetectedModelsList();
       persistAiConfig();
@@ -5950,9 +6036,10 @@
       onAiSettingsInput();
       showAiError("");
 
-      var prov = AI_PROVIDERS[aiState.provider] || AI_PROVIDERS.gemini;
+      var provId = aiState.provider;
+      var prov = AI_PROVIDERS[provId] || AI_PROVIDERS.gemini;
       var model = (aiState.model || prov.defaultModel || "").trim();
-      var apiKey = (aiState.apiKey || "").trim();
+      var apiKey = sanitizeApiKey(aiState.apiKey);
       var baseUrl = (aiState.baseUrl || "").trim();
 
       if (prov.needsKey && !apiKey) {
@@ -5962,12 +6049,18 @@
         if (kInp) kInp.focus();
         return;
       }
-      if (aiState.provider === "openai_compat" && !baseUrl) {
+      if (provId === "openai_compat" && !baseUrl) {
         showAiError("<b>請填寫相容端點 Base URL：</b>例如 <code>https://api.deepseek.com/v1</code> 或點擊上方快速預設按鈕。");
         return;
       }
       if (!model) {
         showAiError("<b>請選擇或填寫模型名稱。</b>");
+        return;
+      }
+
+      var preMismatch = buildApiKeyDiagnosticHtml(provId, apiKey, 0, "");
+      if (preMismatch && ((/^sk-/i.test(apiKey) && provId === "gemini") || (/^AIza|^AQ\./i.test(apiKey) && (provId === "openai" || provId === "claude")))) {
+        showAiError("<b>供應商與金鑰格式不符：</b>" + preMismatch);
         return;
       }
 
@@ -5981,14 +6074,15 @@
 
       var url = "", headers = { "Content-Type": "application/json" }, bodyObj = null;
 
-      if (aiState.provider === "gemini") {
-        url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent?key=" + encodeURIComponent(apiKey);
+      if (provId === "gemini") {
+        url = "https://generativelanguage.googleapis.com/v1beta/models/" + encodeURIComponent(model) + ":generateContent";
+        headers["x-goog-api-key"] = apiKey;
         bodyObj = {
           system_instruction: { parts: [{ text: payload.systemPrompt }] },
           contents: [{ role: "user", parts: [{ text: payload.userPrompt }] }],
           generationConfig: { temperature: 0.65, maxOutputTokens: 4096 }
         };
-      } else if (aiState.provider === "claude") {
+      } else if (provId === "claude") {
         url = "https://api.anthropic.com/v1/messages";
         headers["x-api-key"] = apiKey;
         headers["anthropic-version"] = "2023-06-01";
@@ -6001,7 +6095,7 @@
         };
       } else {
         // openai or openai_compat
-        if (aiState.provider === "openai") {
+        if (provId === "openai") {
           url = "https://api.openai.com/v1/chat/completions";
         } else {
           var cleanBase = baseUrl.replace(/\/+$/, "");
@@ -6030,18 +6124,19 @@
           if (!resp.ok) {
             var errMsg = (data && data.error && (data.error.message || data.error.type)) || (data && data.message) || raw.slice(0, 260) || ("HTTP " + resp.status);
             var hint = "";
-            if (resp.status === 401 || resp.status === 403) hint = "（請檢查 API Key 是否正確、未過期且已開通權限）";
-            else if (resp.status === 404) hint = "（模型名稱或端點路徑可能有誤，請嘗試切換模型）";
+            if (resp.status === 404) hint = "（模型名稱或端點路徑可能有誤，請點「🔍 偵測可用模型」選擇可用型號）";
             else if (resp.status === 429) hint = "（請求過於頻繁或額度不足，請稍後再試）";
-            throw new Error("HTTP " + resp.status + "：" + errMsg + hint);
+            var e = new Error("HTTP " + resp.status + "：" + errMsg + hint);
+            e.httpStatus = resp.status;
+            throw e;
           }
           var text = "";
-          if (aiState.provider === "gemini") {
+          if (provId === "gemini") {
             var cand = data && data.candidates && data.candidates[0];
             if (cand && cand.content && Array.isArray(cand.content.parts)) {
               text = cand.content.parts.map(function(p) { return p.text || ""; }).join("");
             }
-          } else if (aiState.provider === "claude") {
+          } else if (provId === "claude") {
             if (data && Array.isArray(data.content)) {
               text = data.content.map(function(b) { return b.text || ""; }).join("");
             }
@@ -6053,7 +6148,7 @@
           aiState.lastResult = {
             chartSig: chartSig,
             question: qText,
-            provider: aiState.provider,
+            provider: provId,
             model: model,
             style: aiState.style,
             text: text.trim(),
@@ -6070,10 +6165,12 @@
         aiState.abortCtrl = null;
         if (err && err.name === "AbortError") return;
         var em = (err && err.message) ? err.message : String(err || "未知錯誤");
+        var status = (err && err.httpStatus) ? err.httpStatus : 0;
         var extraTip = /Failed to fetch|NetworkError|Load failed|CORS/i.test(em)
           ? "<br/><span style='font-size:12px;'>可能原因：裝置目前處於離線狀態、網路受限，或該服務端點未開放瀏覽器 CORS 直連。建議改用支援瀏覽器直連的 <b>Google Gemini / OpenRouter</b>，或點擊「📋 複製完整 AI 提示詞（免 Key）」手動貼上使用。</span>"
           : "";
-        showAiError("<b>AI 呼叫失敗：</b>" + escapeHtml(em) + extraTip);
+        var diagHtml = buildApiKeyDiagnosticHtml(provId, apiKey, status, em);
+        showAiError("<b>AI 呼叫失敗：</b>" + escapeHtml(em) + extraTip + diagHtml);
       });
     }
 
